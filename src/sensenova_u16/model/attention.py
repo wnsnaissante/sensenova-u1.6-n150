@@ -14,6 +14,35 @@ class RMSNorm(nn.RMSNorm):
     def __init__(self, dim: int, eps: float = 1e-6) -> None:
         super().__init__(dim, eps=eps)
 
+    def _use_fused(self, x: Tensor) -> bool:
+        if x.device.type != "tt" or x.dtype != torch.bfloat16:
+            return False
+        from .fused_ops import fused_norm_enabled
+
+        return (
+            fused_norm_enabled() and x.numel() > 0 and x.size(-1) % 32 == 0
+            and self.weight.dtype == x.dtype and self.weight.device == x.device
+        )
+
+    def forward(self, x: Tensor, *, fused_delta: Tensor | None = None) -> Tensor | tuple[Tensor, Tensor]:
+        if fused_delta is not None:
+            from .fused_ops import add_rms_norm_tt
+
+            return add_rms_norm_tt(x, fused_delta, self.weight, self.eps)
+        if self._use_fused(x):
+            from .fused_ops import rms_norm_tt
+
+            return rms_norm_tt(x, self.weight, self.eps)
+        return super().forward(x)
+
+    def add_residual(self, x: Tensor, delta: Tensor) -> tuple[Tensor, Tensor]:
+        """Run the post-attention norm through Module.__call__ on both paths for hooks."""
+        if (self._use_fused(x) and delta.shape == x.shape
+                and delta.dtype == x.dtype and delta.device == x.device):
+            return self(x, fused_delta=delta)
+        hidden = x + delta
+        return hidden, self(hidden)
+
 
 class MoTAttention(nn.Module):
     """One expert's projections, registered under their checkpoint names."""

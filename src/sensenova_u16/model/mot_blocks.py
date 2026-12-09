@@ -39,7 +39,13 @@ class SwiGLUMLP(nn.Module):
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+        gate = self.gate_proj(x)
+        if gate.device.type == "tt" and gate.dtype == torch.bfloat16:
+            from .fused_ops import fused_swiglu_enabled, swiglu_tt
+
+            if fused_swiglu_enabled():
+                return self.down_proj(swiglu_tt(gate, self.up_proj(x)))
+        return self.down_proj(F.silu(gate) * self.up_proj(x))
 
 
 class SinusoidalMLPEmbedder(nn.Module):
@@ -74,8 +80,8 @@ class UnderstandingLayer(nn.Module):
         self, x: Tensor, rope: MRoPE | FoldedQKRope, past_kv: LayerKV | None, attention_mask: Tensor | None,
     ) -> tuple[Tensor, LayerKV]:
         attended, cache = self.self_attn(self.input_layernorm(x), rope, past_kv, attention_mask)
-        x = x + attended
-        return x + self.mlp(self.post_attention_layernorm(x)), cache
+        x, normed = self.post_attention_layernorm.add_residual(x, attended)
+        return x + self.mlp(normed), cache
 
 
 class UnderstandingBackbone(nn.Module):
@@ -171,8 +177,8 @@ class GenerationLayer(nn.Module):
 
     def forward(self, x: Tensor, rope: MRoPE | FoldedQKRope, prefix_kv: LayerKV) -> Tensor:
         attended, _ = self.self_attn(self.input_layernorm_mot_gen(x), rope, prefix_kv)
-        x = x + attended
-        return x + self.mlp_mot_gen(self.post_attention_layernorm_mot_gen(x))
+        x, normed = self.post_attention_layernorm_mot_gen.add_residual(x, attended)
+        return x + self.mlp_mot_gen(normed)
 
 
 class GenerationBackbone(nn.Module):
