@@ -1,5 +1,7 @@
 """Real-valued split-half language RoPE and adjacent-pair vision RoPE."""
 
+from typing import NamedTuple
+
 import torch
 from torch import Tensor
 
@@ -7,6 +9,13 @@ from .config import SenseNovaU16Config
 
 type RotaryTables = tuple[Tensor, Tensor]
 type MRoPE = tuple[RotaryTables, RotaryTables, RotaryTables]
+
+
+class FoldedQKRope(NamedTuple):
+    """Per-projection (temporal, spatial) tables including the RMSNorm weights."""
+
+    q: tuple[RotaryTables, RotaryTables]
+    k: tuple[RotaryTables, RotaryTables]
 
 
 def _angles(positions: Tensor, dim: int, base: float) -> Tensor:

@@ -3,6 +3,7 @@
 import gc
 import json
 import logging
+import os
 from collections.abc import Callable, KeysView
 from contextlib import ExitStack
 from itertools import chain
@@ -111,7 +112,7 @@ def _load_weights(
 def _load_branch[T: (UnderstandingBackbone, GenerationBackbone)](
     branch_type: type[T], checkpoint: str | Path, config: SenseNovaU16Config | None, *,
     device: str | torch.device, quant: str | None, dtype: torch.dtype,
-    lora: LoRAMerger | str | Path | None, repeat_kv: bool,
+    lora: LoRAMerger | str | Path | None, repeat_kv: bool, fused_qk_rope: bool,
     keep_embed_on_cpu: bool = True, load_lm_head: bool = False, quantize_lm_head: bool = True,
 ) -> T:
     if quant not in (None, "bf16", "bfp8", "bfp4"):
@@ -166,8 +167,18 @@ def _load_branch[T: (UnderstandingBackbone, GenerationBackbone)](
             for name, module in branch.fm_modules.items():
                 load(module, f"fm_modules.{name}")
 
+        fuse = (fused_qk_rope and device.type == "tt" and dtype == torch.bfloat16
+                and config.head_dim == 128 and os.environ.get("KTT_FUSED_QK_ROPE") != "0")
         for i, layer in enumerate(model.layers):
-            load(layer, f"language_model.model.layers.{i}")
+            name = f"language_model.model.layers.{i}"
+            if fuse:
+                from ..model.fused_qk_rope import prepare_fused_qk_rope
+
+                load(layer, name, torch.device("cpu"))
+                prepare_fused_qk_rope(layer.self_attn)
+                layer.to(device=device)
+            else:
+                load(layer, name)
             if pack is not None:
                 pack(layer, quant)
 
@@ -184,32 +195,36 @@ def load_understanding_branch(
     device: str | torch.device = "tt:0", quant: str | None = "bfp8", dtype: torch.dtype = torch.bfloat16,
     lora: LoRAMerger | str | Path | None = None, keep_embed_on_cpu: bool = True,
     load_lm_head: bool = False, quantize_lm_head: bool = True, repeat_kv: bool = False,
+    fused_qk_rope: bool = True,
 ) -> UnderstandingBackbone:
     """Load a local checkpoint for prefix prefill. Enable load_lm_head for text logits.
 
     BFP formats apply only on TT. Pass a LoRAMerger to set the scale or inspect matches.
+    Set KTT_FUSED_QK_ROPE=0 to disable the fused TT kernel for both branches.
     """
     return _load_branch(
         UnderstandingBackbone, checkpoint, config, device=device, quant=quant, dtype=dtype,
         lora=lora, keep_embed_on_cpu=keep_embed_on_cpu, load_lm_head=load_lm_head,
-        quantize_lm_head=quantize_lm_head, repeat_kv=repeat_kv,
+        quantize_lm_head=quantize_lm_head, repeat_kv=repeat_kv, fused_qk_rope=fused_qk_rope,
     )
 
 
 def load_generation_branch(
     checkpoint: str | Path, config: SenseNovaU16Config | None = None, *,
     device: str | torch.device = "tt:0", quant: str | None = "bfp8", dtype: torch.dtype = torch.bfloat16,
-    lora: LoRAMerger | str | Path | None = None, repeat_kv: bool = False,
+    lora: LoRAMerger | str | Path | None = None, repeat_kv: bool = False, fused_qk_rope: bool = True,
 ) -> GenerationBackbone:
     """Load the generation expert and flow-matching modules from a local checkpoint."""
     return _load_branch(
         GenerationBackbone, checkpoint, config, device=device, quant=quant, dtype=dtype,
-        lora=lora, repeat_kv=repeat_kv,
+        lora=lora, repeat_kv=repeat_kv, fused_qk_rope=fused_qk_rope,
     )
 
 
 def unload_branch(module: nn.Module, device: str | torch.device | None = None) -> None:
     """Release branch-owned parameters and buffers in place. Caller-owned KV caches survive."""
+    if isinstance(module, GenerationBackbone):
+        module._fused_rope_cache.clear()
     if device is None:
         device = next((t.device for t in chain(module.parameters(), module.buffers())
                        if t.device.type == "tt"), None)

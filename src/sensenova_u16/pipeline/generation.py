@@ -48,7 +48,7 @@ class GenerationResult:
 def _move_cache(cache: PrefixCache, device: str | torch.device, dtype: torch.dtype) -> PrefixCache:
     layers = tuple((k.to(device=device, dtype=dtype), v.to(device=device, dtype=dtype))
                    for k, v in cache.layers)
-    return PrefixCache(layers, cache.next_time.to(device=device, dtype=torch.int32))
+    return type(cache)(layers, cache.next_time.to(device=device, dtype=torch.int32))
 
 
 class SenseNovaU16Pipeline:

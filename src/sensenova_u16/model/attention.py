@@ -5,7 +5,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .config import SenseNovaU16Config
-from .rope import MRoPE, apply_split_half
+from .rope import FoldedQKRope, MRoPE, apply_split_half
 
 type LayerKV = tuple[Tensor, Tensor]
 
@@ -25,6 +25,7 @@ class MoTAttention(nn.Module):
         self.config = config
         self.generation = generation
         self.repeat_kv = repeat_kv
+        self.fused_qk_rope = False  # Set when the loader prepares both Q/K weights.
         self.suffix = "_mot_gen" if generation else ""
         q_dim = config.num_attention_heads * config.head_dim
         kv_dim = config.num_key_value_heads * config.head_dim
@@ -38,11 +39,15 @@ class MoTAttention(nn.Module):
         for name in ("q_norm", "q_norm_hw", "k_norm", "k_norm_hw"):
             self.add_module(name + self.suffix, RMSNorm(config.head_dim // 2, config.rms_norm_eps))
 
-    def _rotary_projection(self, x: Tensor, name: str, heads: int, rope: MRoPE) -> Tensor:
+    def _rotary_projection(self, x: Tensor, name: str, heads: int, rope: MRoPE | FoldedQKRope) -> Tensor:
         projection = getattr(self, name + "_proj" + self.suffix)
+        projected = projection(x).reshape(x.size(0), x.size(1), heads, self.config.head_dim)
+        if isinstance(rope, FoldedQKRope):
+            from .fused_qk_rope import apply_fused_projection
+
+            return apply_fused_projection(projected, getattr(rope, name), self.config.rms_norm_eps)
         norm_t = getattr(self, name + "_norm" + self.suffix)
         norm_hw = getattr(self, name + "_norm_hw" + self.suffix)
-        projected = projection(x).reshape(x.size(0), x.size(1), heads, self.config.head_dim)
         time, spatial = projected.chunk(2, dim=-1)
         time = norm_t(time).transpose(1, 2)
         height, width = norm_hw(spatial).transpose(1, 2).chunk(2, dim=-1)
@@ -53,11 +58,15 @@ class MoTAttention(nn.Module):
         ), dim=-1)
 
     def forward(
-        self, x: Tensor, rope: MRoPE, prefix_kv: LayerKV | None = None,
+        self, x: Tensor, rope: MRoPE | FoldedQKRope, prefix_kv: LayerKV | None = None,
         attention_mask: Tensor | None = None,
     ) -> tuple[Tensor, LayerKV]:
         """An explicit prefix mask supplies the entire SDPA visibility rule (True = visible)."""
         batch, length, _ = x.shape
+        if self.fused_qk_rope and not isinstance(rope, FoldedQKRope):
+            from .fused_qk_rope import fold_qk_tables, paired_tables
+
+            rope = fold_qk_tables(self, paired_tables(rope))
         kv_heads = self.config.num_key_value_heads
         query = self._rotary_projection(x, "q", self.config.num_attention_heads, rope)
         key = self._rotary_projection(x, "k", kv_heads, rope)
