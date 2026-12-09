@@ -136,6 +136,8 @@ def test_full_layer_generation_without_cpu_fallbacks(tt, quant, monkeypatch):
 ])
 def test_streaming_packs_each_layer_in_bfp8_on_device(tt, tmp_path, monkeypatch, branch_type, load):
     kohakutt, device = tt
+    for name in ("KTT_FUSED_LINEAR", "KTT_FUSED_QKV"):
+        monkeypatch.delenv(name, raising=False)
     config = SenseNovaU16Config.tiny()
     reference = make_reference(branch_type, config)
     path = tmp_path / "branch.safetensors"
@@ -156,13 +158,16 @@ def test_streaming_packs_each_layer_in_bfp8_on_device(tt, tmp_path, monkeypatch,
 
     def pack(module, fmt):
         assert fmt == "bfp8"
-        linears = [linear for linear in module.modules() if isinstance(linear, nn.Linear)]
-        assert len(linears) == 7
-        assert all(linear.weight.device == device for linear in linears)
-        assert all(kohakutt.storage_format(linear.weight) == "BFloat16" for linear in linears)
+        attn = module.self_attn
+        expected = {"self_attn.qkv_proj", "self_attn.o_proj" + attn.suffix}
+        expected.update(f"mlp{attn.suffix}.{name}_proj" for name in ("gate", "up", "down"))
+        linears = {name: linear for name, linear in module.named_modules() if isinstance(linear, nn.Linear)}
+        assert linears.keys() == expected
+        assert all(linear.weight.device == device for linear in linears.values())
+        assert all(kohakutt.storage_format(linear.weight) == "BFloat16" for linear in linears.values())
         packed = real_pack(module, fmt)
-        assert len(packed) == len(linears)
-        assert all(kohakutt.storage_format(linear.weight) == "bfp8" for linear in linears)
+        assert set(packed) == expected
+        assert all(kohakutt.storage_format(linear.weight) == "bfp8" for linear in linears.values())
         packed_layers.append(module)
         return packed
 

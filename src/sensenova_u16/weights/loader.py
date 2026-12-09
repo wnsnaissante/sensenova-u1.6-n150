@@ -1,4 +1,7 @@
-"""Load one SenseNova expert at a time, packing each TT layer before reading the next."""
+"""Load one expert at a time, packing each TT layer before reading the next.
+
+TT fuses Q/K/V by default. Set KTT_FUSED_QKV=0 or KTT_FUSED_LINEAR=0 to keep them separate.
+"""
 
 import gc
 import json
@@ -15,6 +18,7 @@ from safetensors import safe_open
 from torch import Tensor, nn
 
 from ..model import GenerationBackbone, SenseNovaU16Config, UnderstandingBackbone
+from ..model.attention import fuse_qkv_linear
 from .lora import LoRAMerger
 
 
@@ -167,15 +171,20 @@ def _load_branch[T: (UnderstandingBackbone, GenerationBackbone)](
             for name, module in branch.fm_modules.items():
                 load(module, f"fm_modules.{name}")
 
-        fuse = (fused_qk_rope and device.type == "tt" and dtype == torch.bfloat16
-                and config.head_dim == 128 and os.environ.get("KTT_FUSED_QK_ROPE") != "0")
+        fuse_rope = (fused_qk_rope and device.type == "tt" and dtype == torch.bfloat16
+                     and config.head_dim == 128 and os.environ.get("KTT_FUSED_QK_ROPE") != "0")
+        fuse_qkv = (device.type == "tt" and os.environ.get("KTT_FUSED_QKV") != "0"
+                    and os.environ.get("KTT_FUSED_LINEAR") != "0")
         for i, layer in enumerate(model.layers):
             name = f"language_model.model.layers.{i}"
-            if fuse:
-                from ..model.fused_qk_rope import prepare_fused_qk_rope
-
+            if fuse_rope or fuse_qkv:
                 load(layer, name, torch.device("cpu"))
-                prepare_fused_qk_rope(layer.self_attn)
+                if fuse_rope:
+                    from ..model.fused_qk_rope import prepare_fused_qk_rope
+
+                    prepare_fused_qk_rope(layer.self_attn)
+                if fuse_qkv:
+                    fuse_qkv_linear(layer.self_attn)
                 layer.to(device=device)
             else:
                 load(layer, name)

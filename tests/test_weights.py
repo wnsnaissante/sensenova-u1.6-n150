@@ -196,7 +196,9 @@ def test_offline_lora_merge(tmp_path, copy_unmodified):
 def test_streaming_order(checkpoint, monkeypatch, load, quant, options, head_packed):
     import kohakutt
 
-    path, config, *_ = checkpoint
+    for name in ("KTT_FUSED_LINEAR", "KTT_FUSED_QKV"):
+        monkeypatch.delenv(name, raising=False)
+    path, config, understanding, generation = checkpoint
     # Registering the TT device type requires no board. Redirect TT copies to CPU.
     device = torch.device("tt:0")
     original_to = torch.Tensor.to
@@ -213,6 +215,7 @@ def test_streaming_order(checkpoint, monkeypatch, load, quant, options, head_pac
         return original_to(tensor, *args, **kwargs)
 
     def read(index, key):
+        assert key not in read_keys
         read_keys.add(key)
         if key.startswith("language_model.model.layers."):
             i = int(key.split(".")[3])
@@ -224,6 +227,10 @@ def test_streaming_order(checkpoint, monkeypatch, load, quant, options, head_pac
     def pack(module, fmt):
         assert fmt == quant
         assert all(p.device.type == "cpu" and p.dtype == torch.bfloat16 for p in module.parameters())
+        if hasattr(module, "self_attn"):
+            attn = module.self_attn
+            assert attn.qkv_proj is not None
+            assert all(getattr(attn, name + attn.suffix) is None for name in ("q_proj", "k_proj", "v_proj"))
         packed.append(module)
 
     monkeypatch.setattr(torch.Tensor, "to", to)
@@ -237,7 +244,11 @@ def test_streaming_order(checkpoint, monkeypatch, load, quant, options, head_pac
         expected.insert(0, branch.language_model.lm_head)
     assert packed == expected
     assert read_layers == list(range(config.num_hidden_layers))
-    assert read_keys == branch.state_dict().keys()
+    reference = understanding if load is load_understanding_branch else generation
+    expected_keys = set(reference.state_dict())
+    if reference is understanding and not options.get("load_lm_head"):
+        expected_keys.remove("language_model.lm_head.weight")
+    assert read_keys == expected_keys
 
 
 def test_index_cleanup_resolution_and_unload(checkpoint):

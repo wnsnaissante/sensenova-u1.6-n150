@@ -56,8 +56,8 @@ def test_projection_and_attention_parity(dtype, batch, monkeypatch):
     ref_rope = prepare_mrope(positions, CONFIG, dtype)
     folded = fused.fold_qk_tables(target, fused.paired_tables(rope))
     for name, heads in (("q", CONFIG.num_attention_heads), ("k", CONFIG.num_key_value_heads)):
-        actual = target._rotary_projection(x, name, heads, folded)
-        expected = spatial_order(ref._rotary_projection(x, name, heads, ref_rope))
+        actual = target._apply_rotary(getattr(target, name + "_proj")(x), name, heads, folded)
+        expected = spatial_order(ref._apply_rotary(getattr(ref, name + "_proj")(x), name, heads, ref_rope))
         # The eager BF16 path rounds normalization, table values, products and their sum.
         atol = 2e-6 if dtype == torch.float32 else 0.035
         rtol = 2e-6 if dtype == torch.float32 else 0.012
@@ -144,6 +144,7 @@ def test_loader_prepares_cpu_weights_before_packing(tmp_path, monkeypatch, load,
     path = tmp_path / "model.safetensors"
     save_file(ref.state_dict(), path)
     monkeypatch.setenv("KTT_FUSED_QK_ROPE", "0" if disable else "1")
+    monkeypatch.setenv("KTT_FUSED_LINEAR", "0")  # Inspect the individual prepared projections.
     device = torch.device("tt:0")
     real_to = torch.Tensor.to
 

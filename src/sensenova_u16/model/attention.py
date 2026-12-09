@@ -5,6 +5,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .config import SenseNovaU16Config
+from .linear import combine_projections
 from .rope import FoldedQKRope, MRoPE, apply_split_half
 
 type LayerKV = tuple[Tensor, Tensor]
@@ -58,6 +59,8 @@ class MoTAttention(nn.Module):
         self.suffix = "_mot_gen" if generation else ""
         q_dim = config.num_attention_heads * config.head_dim
         kv_dim = config.num_key_value_heads * config.head_dim
+        self.qkv_dims = (q_dim, kv_dim, kv_dim)
+        self.qkv_proj: nn.Linear | None = None
         for name, in_dim, out_dim in (
             ("q_proj", config.hidden_size, q_dim),
             ("k_proj", config.hidden_size, kv_dim),
@@ -68,9 +71,8 @@ class MoTAttention(nn.Module):
         for name in ("q_norm", "q_norm_hw", "k_norm", "k_norm_hw"):
             self.add_module(name + self.suffix, RMSNorm(config.head_dim // 2, config.rms_norm_eps))
 
-    def _rotary_projection(self, x: Tensor, name: str, heads: int, rope: MRoPE | FoldedQKRope) -> Tensor:
-        projection = getattr(self, name + "_proj" + self.suffix)
-        projected = projection(x).reshape(x.size(0), x.size(1), heads, self.config.head_dim)
+    def _apply_rotary(self, projected: Tensor, name: str, heads: int, rope: MRoPE | FoldedQKRope) -> Tensor:
+        projected = projected.unflatten(-1, (heads, self.config.head_dim))
         if isinstance(rope, FoldedQKRope):
             from .fused_qk_rope import apply_fused_projection
 
@@ -97,9 +99,17 @@ class MoTAttention(nn.Module):
 
             rope = fold_qk_tables(self, paired_tables(rope))
         kv_heads = self.config.num_key_value_heads
-        query = self._rotary_projection(x, "q", self.config.num_attention_heads, rope)
-        key = self._rotary_projection(x, "k", kv_heads, rope)
-        value = getattr(self, "v_proj" + self.suffix)(x)
+        if self.qkv_proj is None:
+            query = getattr(self, "q_proj" + self.suffix)(x)
+            key = getattr(self, "k_proj" + self.suffix)(x)
+            value = getattr(self, "v_proj" + self.suffix)(x)
+        else:
+            query, key, value = self.qkv_proj(x).split(self.qkv_dims, dim=-1)
+            if prefix_kv is None:
+                # A returned V cache must not keep the entire QKV allocation alive.
+                value = value.clone(memory_format=torch.contiguous_format)
+        query = self._apply_rotary(query, "q", self.config.num_attention_heads, rope)
+        key = self._apply_rotary(key, "k", kv_heads, rope)
         value = value.reshape(batch, length, kv_heads, self.config.head_dim).transpose(1, 2)
         if prefix_kv is not None:
             key = torch.cat((prefix_kv[0], key), dim=2)
@@ -129,3 +139,10 @@ class MoTAttention(nn.Module):
         )
         out = out.transpose(1, 2).reshape(batch, length, -1)
         return getattr(self, "o_proj" + self.suffix)(out), cache
+
+
+def fuse_qkv_linear(attn: MoTAttention) -> None:
+    """Combine the current Q/K row layout and V after any RoPE permutation."""
+    if attn.qkv_proj is None:
+        names = [name + attn.suffix for name in ("q_proj", "k_proj", "v_proj")]
+        attn.qkv_proj = combine_projections(attn, *names)
