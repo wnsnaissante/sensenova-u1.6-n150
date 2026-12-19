@@ -1,4 +1,8 @@
-"""Benchmark staged SenseNova-U1.6-8B-MoT text-to-image inference on Kohaku-TT."""
+"""Benchmark staged SenseNova-U1.6-8B-MoT text-to-image inference on Kohaku-TT.
+
+Set KTT_FUSED_KV=0 to compare against torch.cat. Set KTT_GEN_SDPA=ttnn to
+benchmark TT-NN instead of the backend's normal generation SDPA selection.
+"""
 
 import argparse
 import json
@@ -269,7 +273,14 @@ def benchmark(args: argparse.Namespace, request: GenerationRequest) -> dict:
         if kohakutt is not None and count_fallbacks:
             kohakutt.reset_fallback_counts()
         pipeline, prefixes, understanding = profile_understanding(checkpoint, args, request, device, synchronize)
+        if kohakutt is not None:
+            before_generation = kohakutt.counters()
         generation = profile_generation(pipeline, prefixes, args, request, synchronize)
+        if kohakutt is not None:
+            generation["attention_calls"] = {
+                name: value - before_generation[name] for name, value in kohakutt.counters().items()
+                if name.startswith("attention_") and value != before_generation[name]
+            }
         if kohakutt is not None and count_fallbacks:
             fallbacks = kohakutt.fallback_counts()
     finally:
@@ -283,6 +294,9 @@ def benchmark(args: argparse.Namespace, request: GenerationRequest) -> dict:
         "resolved_checkpoint": str(checkpoint),
         "effective_quant": "bf16" if device.type == "cpu" else args.quant,
         "denoiser_calls_per_step": 1 if request.cfg_scale == 1.0 else 2,
+        "attention_env": {name: os.environ.get(name) for name in (
+            "KTT_FUSED_KV", "KTT_GEN_SDPA", "KTT_SDPA_FP32_DEST",
+        )},
     }
     return {
         "settings": settings,
@@ -339,6 +353,8 @@ def print_report(report: dict) -> None:
     else:
         print("  Warm steps  n/a")
     timing("Total denoising", generation["denoise_ms"])
+    if "attention_calls" in generation:
+        print(f"  Generation SDPA calls (all passes)  {generation['attention_calls']}")
     if generation["trace_release_ms"] is not None:
         timing("Compiled trace release", generation["trace_release_ms"])
     timing("Image postprocessing & save", generation["postprocess_and_save_ms"])
