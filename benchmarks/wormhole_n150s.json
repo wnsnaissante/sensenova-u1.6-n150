@@ -1,0 +1,319 @@
+{
+  "device": "Wormhole n150s",
+  "inference_revision": "8e6423d",
+  "profiler_revision": "9333c42",
+  "kohakutt_revision": "effc9a9",
+  "tt_metal": "v0.81.1-dirty (d80d9482)",
+  "settings": {
+    "model": "checkpoints/sensenova-u1.6-8b-mot-8step",
+    "device": "tt:0",
+    "effective_quant": "bfp8",
+    "compile": false,
+    "profile_breakdown": true,
+    "height": 1024,
+    "width": 1024,
+    "steps": 8,
+    "cfg": 1.0,
+    "shift": 3.0,
+    "seed": 42,
+    "prompt": "A clean poster titled Hello Wormhole with a minimalist robot"
+  },
+  "ssim_reference": "cat_flash",
+  "profiles": {
+    "ttnn": {
+      "overrides": {
+        "KTT_CUSTOM_KERNELS": "0",
+        "KTT_GEMM": "0",
+        "KTT_OWN_ATTENTION": "0",
+        "KTT_OWN_CONV": "0",
+        "KTT_OWN_UPSAMPLE": "0",
+        "KTT_CONV_COLUMNS": "0",
+        "KTT_FUSED_QK_ROPE": "0",
+        "KTT_FUSED_NORM": "0",
+        "KTT_FUSED_SWIGLU": "0",
+        "KTT_FUSED_QKV": "0",
+        "KTT_FUSED_KV": "0"
+      },
+      "fallback_counts": {},
+      "understanding": {
+        "load_ms": 10469.789194,
+        "prefill_ms": 3956.30956,
+        "prefix_tokens": 262,
+        "own_programs": 0,
+        "attention_calls": {
+          "attention_ttnn": 42
+        }
+      },
+      "generation": {
+        "load_ms": 10607.29324,
+        "step_ms": [
+          5291.590897,
+          1266.425288,
+          1268.915421,
+          1268.56408,
+          1265.177244,
+          1271.060189,
+          1267.770917,
+          1269.065636
+        ],
+        "warm_mean_ms": 1268.139825,
+        "denoise_ms": 14168.569672,
+        "own_programs": 0,
+        "attention_calls": {
+          "attention_ttnn": 378
+        }
+      },
+      "breakdown_ms": {
+        "VisionStem": 82.527364,
+        "Embedders": 1.964218,
+        "Attention": 647.490383,
+        "MLP": 250.351764,
+        "Norms": 143.830922,
+        "RGBHead": 177.10857,
+        "Other": 10.664946,
+        "total": 1313.938167
+      },
+      "e2e_excluding_breakdown_ms": 42053.074374,
+      "ssim": 0.777523
+    },
+    "ttnn_rgb": {
+      "overrides": {
+        "KTT_CUSTOM_KERNELS": "0",
+        "KTT_GEMM": "0",
+        "KTT_OWN_ATTENTION": "0",
+        "KTT_FUSED_QK_ROPE": "0",
+        "KTT_FUSED_NORM": "0",
+        "KTT_FUSED_SWIGLU": "0",
+        "KTT_FUSED_QKV": "0",
+        "KTT_FUSED_KV": "0"
+      },
+      "fallback_counts": {},
+      "understanding": {
+        "load_ms": 10999.494838,
+        "prefill_ms": 1748.442538,
+        "prefix_tokens": 262,
+        "own_programs": 0,
+        "attention_calls": {
+          "attention_ttnn": 42
+        }
+      },
+      "generation": {
+        "load_ms": 10805.413266,
+        "step_ms": [
+          5047.520771,
+          1113.064213,
+          1113.171777,
+          1112.977233,
+          1113.495561,
+          1112.88457,
+          1112.040415,
+          1114.360793
+        ],
+        "warm_mean_ms": 1113.14208,
+        "denoise_ms": 12839.515333,
+        "own_programs": 54,
+        "attention_calls": {
+          "attention_ttnn": 378
+        }
+      },
+      "breakdown_ms": {
+        "VisionStem": 82.224718,
+        "Embedders": 1.914848,
+        "Attention": 639.698994,
+        "MLP": 236.623426,
+        "Norms": 134.55277,
+        "RGBHead": 21.708338,
+        "Other": 9.029328,
+        "total": 1125.752422
+      },
+      "e2e_excluding_breakdown_ms": 39120.519823,
+      "ssim": 0.753145
+    },
+    "kohaku": {
+      "overrides": {
+        "KTT_FUSED_QK_ROPE": "0",
+        "KTT_FUSED_NORM": "0",
+        "KTT_FUSED_SWIGLU": "0",
+        "KTT_FUSED_QKV": "0",
+        "KTT_FUSED_KV": "0"
+      },
+      "fallback_counts": {},
+      "understanding": {
+        "load_ms": 10351.050752,
+        "prefill_ms": 1632.546837,
+        "prefix_tokens": 262,
+        "own_programs": 1182,
+        "attention_calls": {
+          "attention_flash": 42
+        }
+      },
+      "generation": {
+        "load_ms": 10700.787788,
+        "step_ms": [
+          3943.839709,
+          1119.686281,
+          1117.132665,
+          1116.394486,
+          1113.726106,
+          1116.29948,
+          1121.335559,
+          1111.871913
+        ],
+        "warm_mean_ms": 1116.635213,
+        "denoise_ms": 11760.286199,
+        "own_programs": 15903,
+        "attention_calls": {
+          "attention_flash": 378
+        }
+      },
+      "breakdown_ms": {
+        "VisionStem": 46.622347,
+        "Embedders": 1.613636,
+        "Attention": 685.968702,
+        "MLP": 245.741856,
+        "Norms": 145.554991,
+        "RGBHead": 21.916944,
+        "Other": 13.215594,
+        "total": 1160.63407
+      },
+      "e2e_excluding_breakdown_ms": 38349.648157,
+      "ssim": 0.934811
+    },
+    "fused": {
+      "overrides": {},
+      "fallback_counts": {},
+      "understanding": {
+        "load_ms": 11205.245263,
+        "prefill_ms": 1470.947627,
+        "prefix_tokens": 262,
+        "own_programs": 504,
+        "attention_calls": {
+          "attention_flash": 42
+        }
+      },
+      "generation": {
+        "load_ms": 11493.811015,
+        "step_ms": [
+          2766.04774,
+          483.099266,
+          482.322275,
+          484.740096,
+          484.204307,
+          482.784966,
+          483.046858,
+          488.918981
+        ],
+        "warm_mean_ms": 484.159536,
+        "denoise_ms": 6155.164489,
+        "own_programs": 3894,
+        "attention_calls": {
+          "attention_flash": 378
+        }
+      },
+      "breakdown_ms": {
+        "VisionStem": 46.598129,
+        "Embedders": 1.543682,
+        "Attention": 161.922837,
+        "MLP": 235.427114,
+        "Norms": 48.395255,
+        "RGBHead": 20.930168,
+        "Other": 10.339247,
+        "total": 525.156432
+      },
+      "e2e_excluding_breakdown_ms": 33054.785099,
+      "ssim": 1.0
+    },
+    "fused_ttnn": {
+      "overrides": {
+        "KTT_GEN_SDPA": "ttnn"
+      },
+      "fallback_counts": {},
+      "understanding": {
+        "load_ms": 11267.741249,
+        "prefill_ms": 1848.446238,
+        "prefix_tokens": 262,
+        "own_programs": 504,
+        "attention_calls": {
+          "attention_flash": 42
+        }
+      },
+      "generation": {
+        "load_ms": 11558.47305,
+        "step_ms": [
+          2770.051489,
+          471.096747,
+          478.341753,
+          463.293926,
+          473.956601,
+          477.27919,
+          466.699314,
+          477.643298
+        ],
+        "warm_mean_ms": 472.615833,
+        "denoise_ms": 6078.362318,
+        "own_programs": 3516,
+        "attention_calls": {
+          "attention_ttnn": 378
+        }
+      },
+      "breakdown_ms": {
+        "VisionStem": 46.602544,
+        "Embedders": 1.504044,
+        "Attention": 147.198439,
+        "MLP": 226.09071,
+        "Norms": 42.888377,
+        "RGBHead": 20.867238,
+        "Other": 9.20083,
+        "total": 494.352182
+      },
+      "e2e_excluding_breakdown_ms": 33504.184731,
+      "ssim": 0.871705
+    },
+    "cat_flash": {
+      "overrides": {
+        "KTT_FUSED_KV": "0"
+      },
+      "fallback_counts": {},
+      "understanding": {
+        "load_ms": 11111.493069,
+        "prefill_ms": 1396.390293,
+        "prefix_tokens": 262,
+        "own_programs": 504,
+        "attention_calls": {
+          "attention_flash": 42
+        }
+      },
+      "generation": {
+        "load_ms": 11418.212417,
+        "step_ms": [
+          2843.740449,
+          490.352383,
+          487.531534,
+          490.863665,
+          492.984403,
+          493.292109,
+          490.56969,
+          491.933624
+        ],
+        "warm_mean_ms": 491.075344,
+        "denoise_ms": 6281.267857,
+        "own_programs": 3516,
+        "attention_calls": {
+          "attention_flash": 378
+        }
+      },
+      "breakdown_ms": {
+        "VisionStem": 46.646887,
+        "Embedders": 1.529737,
+        "Attention": 178.42029,
+        "MLP": 229.924809,
+        "Norms": 47.612892,
+        "RGBHead": 20.842565,
+        "Other": 9.790622,
+        "total": 534.767802
+      },
+      "e2e_excluding_breakdown_ms": 32964.099642,
+      "ssim": 1.0
+    }
+  }
+}
