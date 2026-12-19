@@ -37,6 +37,17 @@ def elapsed_ms(start: float) -> float:
     return (perf_counter() - start) * 1000
 
 
+def kernel_counts(before: dict, after: dict) -> dict:
+    """Kohaku-TT's own program launches and SDPA routes during one stage."""
+    return {
+        "own_programs": after["programs"] - before["programs"],
+        "attention_calls": {
+            name: value - before[name] for name, value in after.items()
+            if name.startswith("attention_") and value != before[name]
+        },
+    }
+
+
 def profile_understanding(
     checkpoint: Path, args: argparse.Namespace, request: GenerationRequest,
     device: torch.device, synchronize: Synchronize,
@@ -270,17 +281,17 @@ def benchmark(args: argparse.Namespace, request: GenerationRequest) -> dict:
         synchronize = lambda: kohakutt.synchronize(device)
 
     try:
-        if kohakutt is not None and count_fallbacks:
-            kohakutt.reset_fallback_counts()
+        if kohakutt is not None:
+            if count_fallbacks:
+                kohakutt.reset_fallback_counts()
+            before_prefill = kohakutt.counters()
         pipeline, prefixes, understanding = profile_understanding(checkpoint, args, request, device, synchronize)
         if kohakutt is not None:
             before_generation = kohakutt.counters()
+            understanding.update(kernel_counts(before_prefill, before_generation))
         generation = profile_generation(pipeline, prefixes, args, request, synchronize)
         if kohakutt is not None:
-            generation["attention_calls"] = {
-                name: value - before_generation[name] for name, value in kohakutt.counters().items()
-                if name.startswith("attention_") and value != before_generation[name]
-            }
+            generation.update(kernel_counts(before_generation, kohakutt.counters()))
         if kohakutt is not None and count_fallbacks:
             fallbacks = kohakutt.fallback_counts()
     finally:
@@ -296,6 +307,11 @@ def benchmark(args: argparse.Namespace, request: GenerationRequest) -> dict:
         "denoiser_calls_per_step": 1 if request.cfg_scale == 1.0 else 2,
         "attention_env": {name: os.environ.get(name) for name in (
             "KTT_FUSED_KV", "KTT_GEN_SDPA", "KTT_SDPA_FP32_DEST",
+        )},
+        "kernel_env": {name: os.environ.get(name) for name in (
+            "KTT_CUSTOM_KERNELS", "KTT_GEMM", "KTT_OWN_ATTENTION", "KTT_FLASH",
+            "KTT_OWN_CONV", "KTT_OWN_UPSAMPLE", "KTT_CONV_COLUMNS",
+            "KTT_FUSED_QK_ROPE", "KTT_FUSED_NORM", "KTT_FUSED_SWIGLU", "KTT_FUSED_QKV", "KTT_FUSED_LINEAR",
         )},
     }
     return {
@@ -354,7 +370,9 @@ def print_report(report: dict) -> None:
         print("  Warm steps  n/a")
     timing("Total denoising", generation["denoise_ms"])
     if "attention_calls" in generation:
-        print(f"  Generation SDPA calls (all passes)  {generation['attention_calls']}")
+        for label, stage in (("Understanding", understanding), ("Generation", generation)):
+            print(f"  {label} SDPA calls (all passes)  {stage['attention_calls']}")
+            print(f"  {label} Kohaku-TT program launches  {stage['own_programs']}")
     if generation["trace_release_ms"] is not None:
         timing("Compiled trace release", generation["trace_release_ms"])
     timing("Image postprocessing & save", generation["postprocess_and_save_ms"])
