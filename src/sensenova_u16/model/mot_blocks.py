@@ -1,6 +1,8 @@
 """Independently loadable understanding and flow-matching generation branches."""
 
 import math
+import os
+from contextlib import nullcontext
 from typing import NamedTuple
 
 import torch
@@ -29,6 +31,21 @@ class FusedPrefixCache(PrefixCache):
 def _check_key_layout(prefix: PrefixCache, fused: bool) -> None:
     if isinstance(prefix, FusedPrefixCache) != fused:
         raise ValueError("prefix key layout must match the branch's fused_qk_rope setting")
+
+
+def _generation_sdpa(tokens: Tensor, head_dim: int):
+    """Select TT-NN only for unmasked generation, respecting caller kernel scopes."""
+    # TT-NN's FP32 destination counts padding on the last, often partial, key tile.
+    if (tokens.device.type != "tt" or tokens.dtype != torch.bfloat16 or head_dim != 128
+            or torch.is_grad_enabled() or torch.compiler.is_compiling()
+            or os.environ.get("KTT_GEN_SDPA") != "ttnn"
+            or os.environ.get("KTT_SDPA_FP32_DEST") == "1"):
+        return nullcontext()
+    import kohakutt
+
+    if kohakutt.current_numerics().attention_kernels != kohakutt.Numerics().attention_kernels:
+        return nullcontext()
+    return kohakutt.sdpa_kernel("ttnn")
 
 
 class SwiGLUMLP(nn.Module):
@@ -259,11 +276,12 @@ class GenerationBackbone(nn.Module):
         else:
             rope = self._image_rope(prefix_kv.next_time, batch, rows, cols, image.device, tokens.dtype)
             ropes = (rope,) * len(model.layers)
-        for layer, (key, value), rope in zip(model.layers, prefix_kv.layers, ropes, strict=True):
-            if variants > 1:
-                key = key.repeat_interleave(variants, dim=0)
-                value = value.repeat_interleave(variants, dim=0)
-            tokens = layer(tokens, rope, (key, value))
+        with _generation_sdpa(tokens, self.config.head_dim):
+            for layer, (key, value), rope in zip(model.layers, prefix_kv.layers, ropes, strict=True):
+                if variants > 1:
+                    key = key.repeat_interleave(variants, dim=0)
+                    value = value.repeat_interleave(variants, dim=0)
+                tokens = layer(tokens, rope, (key, value))
         tokens = model.norm_mot_gen(tokens)
         features = tokens.transpose(1, 2).reshape(batch, self.config.hidden_size, rows, cols)
         predicted = self.fm_modules["fm_head"](features)[..., :height, :width]
