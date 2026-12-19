@@ -1,5 +1,7 @@
 """Grouped-query attention with compact, already-rotated prefix keys."""
 
+import os
+
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
@@ -103,17 +105,28 @@ class MoTAttention(nn.Module):
             query = getattr(self, "q_proj" + self.suffix)(x)
             key = getattr(self, "k_proj" + self.suffix)(x)
             value = getattr(self, "v_proj" + self.suffix)(x)
+            projection = value
         else:
-            query, key, value = self.qkv_proj(x).split(self.qkv_dims, dim=-1)
+            projection = self.qkv_proj(x)
+            query, key, value = projection.split(self.qkv_dims, dim=-1)
             if prefix_kv is None:
                 # A returned V cache must not keep the entire QKV allocation alive.
                 value = value.clone(memory_format=torch.contiguous_format)
         query = self._apply_rotary(query, "q", self.config.num_attention_heads, rope)
         key = self._apply_rotary(key, "k", kv_heads, rope)
-        value = value.reshape(batch, length, kv_heads, self.config.head_dim).transpose(1, 2)
-        if prefix_kv is not None:
-            key = torch.cat((prefix_kv[0], key), dim=2)
-            value = torch.cat((prefix_kv[1], value), dim=2)
+        if (self.generation and prefix_kv is not None and key.device.type == "tt"
+                and key.dtype == torch.bfloat16 and self.config.head_dim == 128
+                and length > 0 and length % 32 == 0 and prefix_kv[0].size(2) > 0
+                and not torch.is_grad_enabled() and os.environ.get("KTT_FUSED_KV") != "0"):
+            from .fused_kv import join_prefix_kv
+
+            key, value = join_prefix_kv.op(*prefix_kv, key, projection)
+        else:
+            value = value.reshape(batch, length, kv_heads, self.config.head_dim).transpose(1, 2)
+            if prefix_kv is not None:
+                key = torch.cat((prefix_kv[0], key), dim=2)
+                value = torch.cat((prefix_kv[1], value), dim=2)
+        del projection  # Release the full QKV allocation before SDPA.
         cache = (key, value)
 
         causal = False
