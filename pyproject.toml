@@ -25,6 +25,7 @@ where = ["src"]
 include = ["sensenova_u16*"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 markers = ["hw: requires KTT_HW=1 and a Tenstorrent device"]
 
 [tool.uv.sources]
